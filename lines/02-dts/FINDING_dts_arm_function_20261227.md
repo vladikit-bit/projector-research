@@ -184,3 +184,40 @@ what it writes at `+0x10` of the `+0x7C4` sub-block for AC-3 versus DTS. The ARM
 3. `HAL_MAD_SetDTSCommonCtrl` → ids 48/49: a DTS-specific host→DEC write worth naming.
 4. Runtime (device is free now, read-only): dump the DEC control block through the kernel's own
    mapping (`g_virDecR2shm`) — the ARM kernel can read what the DSP-side instruments could not.
+
+---
+
+## 8. Where the descriptor really lives (correction of §6) and the exhaustive writer search
+
+Correction: in the decoder task the convention is `r10 = r3 + 0x10000`, `r11 = r3`. The "instance"
+of §6 is simply the **task base** `r11`; `desc = r11 + 0x7C4`. The task base is
+`r15 = B0 + 0xBA0` (`0x03761C`), and `B0 = [stream_struct + 0x14]` (`0x029A5A`, caller of the decoder
+init `0x0375BE`, present only in `dec32_clean.txt`). So the descriptor is in **DSP-private memory**,
+not in the host-visible SHM block (`0xE0FF0 + 0x3C0*n`).
+
+A second reader of the same flags exists at `0x03D63C…0x03D657`: tests `desc[0]==1`, `desc[0x10]==1`,
+`desc[0x24]==1`, `desc[0x20]==1`.
+
+### Every write to the descriptor found in the whole image
+| where | what |
+|---|---|
+| `0x041C7A` | `desc[0x00] := [task+0x40]` (stream type) |
+| `0x03D894`, `0x03D8A7`, `0x03F84E` | `desc[0x00] := r0 / r25` |
+| `0x03D8A0` | `desc[0xB4] := 0` |
+| `0x03EFB7` | `desc[0x12C] := r24` |
+| `0x03F4ED`, `0x03FD4A`, `0x03FE4A`, `0x04004E` | byte store to `+0x7DC` (task base) |
+| `0x042241…0x042275` | reset: `desc[0x04..0x3C] := 0` when `desc[0] != [task+0x40]` |
+
+**No instruction in the image sets `desc[0x10]` (`task+0x7D4`) to anything but 0** — checked by:
+displacement form (`0x7d4(`), computed pointers (`addi …,0x7c4` → only `0x03E19E`, `0x03EA04`; no store
+of `0x10(r23/r28)` follows), stores through the desc pointer, and ARM `Set_SHM_PARAM` (no handler
+writes any offset in `0x7C4..0x804` of the host block; the block's low part is not host-written at all).
+
+### Consequence (still a hypothesis about runtime, but now a narrow one)
+On this firmware path B of `0x45FD1` cannot run and the gate `0x4618E` cannot pass, unless
+`desc[0x10]` is written by a mechanism outside instruction-level DSP code or the simple ARM
+parameter channel — i.e. a host→DSP **block copy / IDMA** into the decoder's private memory, or a
+command ("CommInfo") handler that I have not located. The two things to look at next are on the
+ARM side: `HAL_DEC_R2_SetCommInfo` (reached from `Set_SHM_PARAM` id 29 and `HAL_MAD_SetCommInfo`)
+and any routine that copies a parameter block into DEC private memory
+(`HAL_AUDIO_SetDecodeSystem`, `HAL_AUDIO_WriteStopDecTable`, `HAL_MAD_SetDTSCommonCtrl`).
