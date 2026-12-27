@@ -144,3 +144,43 @@ what it writes at `+0x10` of the `+0x7C4` sub-block for AC-3 versus DTS. The ARM
    `instance+0x7C4`, or the instance being in a host-visible SHM region).
 3. Read `0x46065` (table entry 13 = 48000 Hz) and the `0x200/0x400/0x800` burst-length selection
    against IEC61937-6 to name the table.
+
+---
+
+## 7. ARM side (utpa2k_stock.ko, ELF32 ARM, 59 896 symbols) — the host→DEC channel and the address calibration
+
+- **`HAL_DEC_R2_Set_SHM_PARAM(id 0..208, dec 1..2, a, b)`** is a 209-way switch; each handler
+  stores its value into `g_virDecR2shm` (= `HAL_AUDIO_GetDspMadBaseAddr(2) + 0xE01000`, mapped with
+  `MsOS_PA2KSEG1`). Per-decoder base = `SHM + 960*dec`. Simple handlers and their offsets (first 60):
+  `0→0xD94, 1→0xE10, 2→0xE14, 3→0xE1C, 4→0xE18, 5→0xE4C, 6..15→0xE68..0xE94, 16/17→0xEC8/0xECC,
+  26→0xE38+0xE3C (64-bit, with MsOS_FlushMemory), 28→0xD90, 30→0xE50, 32→0xE54, 33→0xE58,
+  34/35→0xE40, 36/37→0xE44, 40..45→0xFB8..0xFEC, 54..59→0xF4C..0xF60`. Handlers 18–25 store
+  through a computed address (not yet read).
+- **Params 1–4 are NOT flags**: they store `min(value,100)*90` (a gain). My guess "desc[0x10] =
+  param 2" was therefore wrong and is withdrawn.
+- **Callers** (by function): `HAL_AUDIO_SetDecCmd` (ids 1, 27, 145, 203/204), `HAL_AUDIO_SetDecodeSystem`
+  (84), `HAL_AUDIO_DigitalTx_ApplySetting` (12, 13, 51, 76, 79, 154, 159, 192), `HAL_MAD_SetAC3PInfo`
+  (0x0, 2, 6–9, 14, 15, 22, 77), `HAL_MAD_SetDTSCommonCtrl` (**48, 49**), `HAL_MAD_SetCommInfo`
+  (18, 25, 85, 175, 184–185, 96–98), `HAL_MAD_SetAudioParam2` (1, 2, 3, 4, 5, 7, 25, 33, 82, 83,
+  119, 122, 127, 147/152), `HAL_MAD_SetAACInfo` (6, 11), `HAL_MAD_SetWmaInfo` (27), COOK/RA8/XPCM
+  setters (40–47, 54–74), `MDrv_AUDIO_Debug_Cmd_Write` (1, 52, 53, 189, 193), `HAL_ADVSOUND_*`
+  (22, 86, 103), `HAL_AUDIO_HDMI_SetNonpcm` (50).
+- **Address calibration DSP ↔ ARM** (DSP `0x012107`): `p = 0xE1E10 + 960*idx; [p+0x2C8] == 0x12345677`
+  is the same magic ARM writes to `SHM + 960*dec + 0x10E8` (`HAL_DEC_R2_init_SHM_param`).
+  ⇒ **SHM base in DSP addresses = `0xE0FF0`**, decoder *n* block = `0xE0FF0 + 0x3C0*n`.
+  (`HAL_DEC_R2_init_SHM_param` also memsets 0x1C98 bytes at the SHM start and 960 bytes per decoder,
+  and writes `+0x10D0=19200, +0x10CC/+0x10C8=8192, +0x10C4=~30, +0x10D4=16, +0x1144=16,
+  +0x1184=+0x1190=1`.)
+- **Instance pointer**: `r11 = [X+0x414C]`; the only store to that slot (`0x03DF79`) writes back the
+  value just loaded, after `memset(instance, 0, 0xAC6C)` and `memset([X+0x4CC8], 0, 0x7E60)`. So the
+  instance pointer is initialised somewhere that is not a plain `[r10+0x414C]` store — **K (the
+  instance's offset from the decoder block) is still unknown.** Until K is known I cannot say which
+  ARM handler (if any) writes `desc[0x10] = instance + 0x7D4`.
+
+### Open
+1. Find K: the first writer of `[X+0x414C]` (block copy / table init), or infer it from
+   `[X+0x4CC8]`, `[X+0xA124]`, `[X+0xA12C]` against the ARM layout above.
+2. Read handlers 18–25 (computed-address stores).
+3. `HAL_MAD_SetDTSCommonCtrl` → ids 48/49: a DTS-specific host→DEC write worth naming.
+4. Runtime (device is free now, read-only): dump the DEC control block through the kernel's own
+   mapping (`g_virDecR2shm`) — the ARM kernel can read what the DSP-side instruments could not.
