@@ -364,3 +364,32 @@ without a producer. (Note the word index of `desc[0]` inside the decoder base is
 `AV+0x4D0/4/8` licence words from the September IPAUTH work; whether the host copies a word array
 into the DEC block at that index is **unverified** and is the most direct thing to check next in
 `utpa2k.ko`.)
+
+## 14. Third build: OnePlus TV decoder (`r0rt1z2-dumpyard/oneplus_dubai_dump`) — code identical
+
+Fetched `vendor/lib/utopia/audio_bin/aucode_adec_r2_MS12V22.bin` (1 967 540 B, blob
+`3c34169d…`) into `C:\firmware_temp\donor_oneplus_dec\` (untrusted data, only byte-read).
+
+| item | ours | OnePlus | note |
+|---|---|---|---|
+| arm/disarm `0x45FD1` | `0x45FD1` | `0x4399F` | −0x2632 |
+| gate `0x4618E` | `0x4618E` | `0x43B5C` | function length 445 B in both |
+| IEC builder `0x45D07` | `0x45D07` | `0x436D5` | |
+| descriptor reset | `0x42241` | `0x3FC13` | |
+| error string / `dtsX_hook` / `Invalid Spdif license` | `0x1412CF` / `0x148379` / `0x144904` | `0x13EDC7` / `0x145685` / `0x142115` | |
+
+Byte diff of the two functions: arm/disarm 445 B → **19 differing bytes**, gate 370 B →
+**4 differing bytes**, and every one of them is the low byte of a relative `jal` target or of an
+address constant (`c2 74 0c 0a` ↔ `c2 3e 0c 0a`, `03 c7 22 d0` ↔ `03 c6 ec d0`, …). Store scan
+(`EF/EE/EC/ED` × `0x7C4/0x7D4/0x7FC`): same picture as ours, no extra writer of `desc[0x10]`.
+
+### Consequence — the "castrated in our build" model is weakened
+The gate logic and the absence of a visible writer for `desc[0x10]` are **the same in another
+vendor's decoder**. Two readings remain:
+- (a) the flag is set through a mechanism that is not a displacement store anywhere (computed
+  address, or a block copy into decoder-private memory) — identical in all builds, and what differs
+  between a DTS-passing and a non-passing device is *data supplied at runtime*; or
+- (b) `0x4618E` is not the S/PDIF DTS path at all (it may be a legacy / alternate raw-out), and
+  the S/PDIF non-PCM writer lives elsewhere — the SND-side `SDO_SpdifPacker` already named on
+  09-07 is the natural next candidate.
+What is **not** supported any more: "our build simply lacks the producer that other builds have".
