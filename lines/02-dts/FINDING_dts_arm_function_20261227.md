@@ -80,3 +80,67 @@ Earlier the blocker was phrased as "two runtime words nobody writes". They *are*
 `0x45FD1`, from a descriptor the decoder task owns. That moves the question from DSP SRAM
 (unobservable) to **code** (observable): the producer is a finite set of stores in
 `0x03D638…0x03F806`, and the `desc[0]`/`desc[0x10]` conditions are decodable the same way.
+
+---
+
+## 6. Same day, later — corrections to §1–§4 and the decisive field
+
+Corrections to my own first pass (kept for the record):
+- `0x64149` is **not** a size gate: it copies 10 words (`S+0x00..0x24 := ptr[0x00..0x24]`).
+- The jump table is at **`0x14B7FC`** (`movhi 0x15` − `0x4804`), not `0xAB7FC`. Little-endian entries:
+  `[1] 0x46144, [2] 0x4613C, [3] 0x46134, [6] 0x4612C, [7] 0x46124, [8] 0x4611C, [11] 0x46114,
+  [12] 0x4610C, [13] 0x46065`; `[0],[4],[5],[9],[10] → 0x46000` (return). **Those handler addresses
+  are absent from `dec33_realcode.txt`** — the reachability filter removed them because the only
+  way in is the indirect `jr r23`. They are in `dec32_clean.txt`.
+- The handlers only set a **sample rate** (`[+0x80]`,`[+0x78]`,`[+0x7C]`): `0x5DC0`=24000,
+  `0x2EE0`=12000, `0x3E80`=16000, `0x2B11`=11025, `0x5622`=22050, `0xAC44`=44100, `0xBB80`=48000,
+  `0x7D00`=32000, `0x1F40`=8000. So the 4-bit field is a sample-rate index (which table — unverified).
+  Path A therefore **never** leaves `[+0x2C]` at 1.
+
+### Path B (`0x46080`, taken when `desc[0] != 1 && desc[0x10] == 1`) — the only way to arm both words
+```
+046080  lwz  r4,0x38(r4)  ; desc[0x38] = pointer to a 10-word reader descriptor
+046083  jal  0x64149      ; copy it into S+0x00..0x24
+046087  sw   0x2c(r10),r11 ; S+0x2C := r11 = desc[0x10] (= 1 on this path)   ← WRITER of the second gate word
+04608a  j    0x46016      ; if S+0x28==1: bit-reader init, [+0x30] := read7(); then burst sizing
+0460b5  r24=[+8] r23=[+0x38] ; r26 = r24+0x80 ; r25 = r23<<5
+0460c2  ble r25,r26 → 0x460f3 ; else switch r23: 0x200 → 0x45D07(S,0,0x800); 0x400 → (S,1,0x1000);
+                               ;           0x800 → (S,2,0x2000)      [burst sizes 512/1024/2048 B]
+0460f3  0x64296 ; 0x64359 ; 0x642dc → [+0x34] := r3 ; return
+```
+`0x45D07` is the function already known from 09-17 as the "IEC61937 builder DEC 0x45D07".
+
+### The gate in one sentence
+`0x4618E` passes only if `S+0x28 == 1 && S+0x2C == 1`; `S+0x28` survives only when
+`desc[0] == 1 || desc[0x10] == 1`, and `S+0x2C` becomes 1 only on path B. **⇒ the gate requires
+`desc[0x10] == 1`.** After the gate the code writes `0x7FFE` (the DTS sync word) into both output
+rings (`[S+0xF8]`, `[S+0xFC]`).
+
+### Where the descriptor lives, and who writes it
+`desc = [X+0xA108]`, and both writers of that slot store **`instance + 0x7C4`**
+(`0x03E19E addi r23,r11,0x7c4` → `0x03E1A6`; `0x03EA04 addi r28,r11,0x7c4` → `0x03EA38`), with
+`r11 = [X+0x414C]` (decoder instance pointer, `0x03DF2D`). Hence:
+- `desc[0]` = `[inst+0x7C4]` — written by the DSP at `0x041C7A` (copy of `[inst+0x40]`, the stream type).
+- `desc[0x04..0x3C]` = `[inst+0x7C8..0x7FC]` — **zeroed as a block at `0x042241…0x042275`** whenever
+  `desc[0] != [inst+0x40]`.
+- **`desc[0x10]` = `[inst+0x7D4]`: in the entire image (`dec32_clean.txt`, filtered-out code
+  included) the only store with offset `0x7d4` is that reset (`0x04224D`, value 0).** No DSP
+  instruction ever writes a non-zero value there. Scope caveat: a write through a pointer handed to
+  another function was not exhaustively excluded (my scan for that returned nothing, but I could not
+  confirm the scan itself ran correctly).
+
+### Consequence
+If `desc[0x10]` is ever 1 on a working device, the value is supplied from **outside the DSP
+firmware** — i.e. by the host through the shared decoder control block (`instance+0x7C4..+0x804`).
+That turns the DTS question into an ARM-side one: which host code fills the DEC control block, and
+what it writes at `+0x10` of the `+0x7C4` sub-block for AC-3 versus DTS. The ARM side is
+`utpa2k.ko`, which is **not stripped** (≈60k symbols) — a far easier target than the DSP.
+
+### Next steps
+1. ARM side: find the writer of the DEC control block sub-structure at `+0x7C4` (field `+0x10`) in
+   `utpa2k.ko` — likely the "DEC setting / IEC output enable" parameter copied into SHM at decoder
+   start. Compare the AC-3 and DTS call sites.
+2. DSP side: confirm the block `inst+0x7C4..+0x804` is host-written (look for a DMA/mailbox copy into
+   `instance+0x7C4`, or the instance being in a host-visible SHM region).
+3. Read `0x46065` (table entry 13 = 48000 Hz) and the `0x200/0x400/0x800` burst-length selection
+   against IEC61937-6 to name the table.
