@@ -261,3 +261,23 @@ in six places, always as a pair `comm+0x0C := state ; comm+0x10 := 1` then flush
 So for DTS the cpuDec issued the state-2 command **without** having gone through `0x18841` /
 `0x197AD` / `0x1814F` first. The question narrows to: which path sends (0x2000, val=2) to the DEC
 mailbox, and why for DTS it skips the request-registration sites above.
+
+## 10. Where the state command comes from, and what is next
+
+- The dispatcher is a plain function `0x15C51 f(dec_id, cmd, val)` with cases
+  `2, 3, 4, 5, 6, 0x2000, 0x2001, 0x2002, 0x2003`; **one caller**: the mailbox pump at `0x00E6CD`
+  (the area that reads the `0xB000xx` mailbox registers).
+- ARM origin of that mailbox write: `HAL_DEC_R2_SetCommInfo(dec, cmd, a1, a2)` writes
+  `0x112E82 (cmd), 0x112E84 (a1), 0x112E86 (a2), 0x112E80 (dec | 1<<8 trigger)` under
+  `_s32AUDIOMutexIDMA`, then waits ≤ 0x1F3 × 20 µs for the trigger byte to clear. It is reached from
+  `HAL_MAD_SetCommInfo(p1, packed)` (`cmd = packed>>16`, `a1 = packed>>16`, `a2 = packed&0xFFFF`,
+  dec via `HAL_AUDIO_Convert_DecId_to_ADECId`) and from `Set_SHM_PARAM` id 29. Callers of
+  `HAL_MAD_SetCommInfo`: `HAL_AUDIO_HDMI_SetNonpcm`, `HAL_AUDIO_SetSystem`,
+  `MDrv_AUDIO_System_Control`, `MDrv_AUDIO_Debug_Cmd_Write`. (The exact call site that sends
+  `0x2000/2` is not yet isolated — the constant is not built as a literal at the call sites.)
+- The state-2 registration sites are entries of their own functions:
+  `0x18800 f(r3=ptr)`: `memset(0xE0000+0x26B0+0x290*dec, 0, 0x290)`, then
+  `if [dec+0x00] != 2 && [comm+0x10] == 0 → comm+0x0C := 2 ; comm+0x10 := 1`;
+  `0x187C0`: prints `0x14183F`, calls `0x1760D`; `0x1976A`: same pattern as `0x18800`.
+  **Next:** callers of `0x18800` / `0x187C0` / `0x1976A` and the condition that keeps DTS out of
+  them while AC-3 enters — that is the fork the whole line has been looking for.
