@@ -338,3 +338,29 @@ no producer in this build. Decode works, PCM out works, raw-out never arms.
    not the host level that TCL comparisons exhausted.
 3. Runtime (read-only, device free): none of the DSP-private fields is reachable from Android;
    no safe runtime probe exists for this question.
+
+## 13. Second decoder build on the same device — same gate, same absence
+
+`BACKUP_20260914_0717/DEVICE_aucode_adec_r2.bin` (2 736 372 B, the non-MS12V22 decoder also shipped
+on the TD98) contains the same code byte-for-byte at shifted addresses:
+
+| function | ours (`dec_full.bin`, MS12V22) | alt (`aucode_adec_r2.bin`) | Δ |
+|---|---|---|---|
+| arm/disarm `0x45FD1` | `0x45FD1` | `0x50DC8` | +0xBDF7 |
+| gate `0x4618E` | `0x4618E` | `0x50F85` | +0xBDF7 |
+| IEC builder `0x45D07` | `0x45D07` | `0x50AFE` | +0xBDF7 |
+| descriptor reset | `0x42241` | `0x4D038` | +0xADF7 |
+| dispatcher `0x15C51` | `0x15C51` | `0x15BD8` | −0x79 |
+| error string | `0x1412C2` | `0x1CE84F` | — |
+
+Byte scan for 4-byte stores (`op EF/EE/EC/ED`, displacement `0x7C4/0x7D4/0x7FC`) in the alt build:
+`EC 7D4` ×2 — one is the reset block (`0x4D044`), the other (`0xC1ACC`) is an element of an
+unrelated array with stride 0x3C (`…0720, 075C, 0798, 07D4, 0810…`). No new writer of
+`desc[0x10]`. Caveat: this is a byte scan, not a disassembly of the alt build.
+
+So both decoder images on the device carry the raw-DTS output writer with its enable flag left
+without a producer. (Note the word index of `desc[0]` inside the decoder base is
+`0x1360/4 = 0x4D8` and `desc[0x10]` is `0x4D9` — numerically the same indices as the ARM-side
+`AV+0x4D0/4/8` licence words from the September IPAUTH work; whether the host copies a word array
+into the DEC block at that index is **unverified** and is the most direct thing to check next in
+`utpa2k.ko`.)
