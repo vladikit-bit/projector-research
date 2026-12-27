@@ -498,3 +498,16 @@ offsets +0xC), so it could not be transplanted either. What the complete listing
 
 Scope: two SND images compared as code + strings; runtime data (OTP/licence, host parameters)
 is not covered by this comparison.
+
+### 16.4 The DEC listings are sound (checked the same way)
+
+Fresh `-noanalysis` sweeps of the three decoder images (`snd_op_work/dec_ours35_full.txt`,
+`dec_op35_full.txt`, `dec_alt35_full.txt`): 637 193 / 632 399 / 884 197 instructions. Ours has
+only **5 203 uncovered bytes (0.26 %**, runs of 1–3 bytes) and **zero** same-address decode
+differences against `dec32_clean.txt` (the two listings differ only in ~6 000 addresses of local
+desync, 1 %). Re-verified on the complete listings: the gate's single caller `0x041289`, the arm
+call `0x041283`, the dispatcher call `0x00E6CD` (OnePlus `0x03EC55/0x03EC5B`, alt
+`0x04C07A/0x04C080`), and the negative that `desc[0x10]` (`+0x7D4`) has **only the zeroing
+writer** in ours and OnePlus; the alt build has one extra *reader*
+(`0x0B1F7B lwz r25,0x7d4(r10)`) and a second zero-store (`0x0C1ACC`), still no non-zero writer.
+The §1–§14 conclusions therefore stand; only the SND-side statements needed correction.
