@@ -49,7 +49,7 @@
 
 1. У `%TEMP%\utpa_funcs.json` розібрати `HAL_MAD_SetAC3PInfo` (369 рядків), `MDrv_AUDIO_SetAC3PInfo`, `MApi_AUDIO_SetAC3PInfo`; знайти в таблиці переходу (`463f3c…463f4c`, `sub r1, r7, #5; cmp r1, #24`) гілки для id 7 і id 9 і значення, що записуються.
 2. Знайти всіх caller-ів цих функцій у `utpa2k.ko` і з'ясувати, яке значення передається для DTS vs AC-3 (чи лишається `1` для DTS замість `2`).
-3. Незалежно перевірити призначення `0xB0000870` біт 6/7 і зв'язок із SND-сайтом `0xD093` на повному лістингу (`aeon_validate/snd_op_work/snd_ours334_full.txt`).
+3. Незалежно перевірити призначення `0xB0000870` біт 6/7 і зв'язок із SND-сайтом `0xD093` на повному лістингу (`aeon_validate/snd_op_work/snd_ours34_full.txt`).
 4. Звірити карту id→offset із §7 та фактичними записами, перш ніж робити будь-який висновок про причину тиші DTS по оптиці.
 5. **Не стверджувати** «тип = 1/2 означає AC-3/DTS» і «знайдено root cause» без перевірки значень із хоста — це лише гіпотеза на підставі `type == 2` у `0x12188`/`0x12250`.
 
@@ -66,7 +66,7 @@
 ## 4. Артефакти для відновлення
 
 - `C:\firmware_temp\aeon_validate\snd_op_work\dec_ours35_full.txt` (23,5 МБ), `dec_op35_full.txt`, `dec_alt35_full.txt` — повні DEC-лістинги.
-- `C:\firmware_temp\aeon_validate\snd_op_work\snd_ours334_full.txt`, `snd_op_re...realcode.txt`, `ours_realcode.txt`, `cmp\snd_diff_v4.txt*` — повні SND-лістинги та дифи.
+- `C:\firmware_temp\aeon_validate\snd_op_work\snd_ours34_full.txt`, `snd_op_re...realcode.txt`, `ours_realcode.txt`, `cmp\snd_diff_v4.txt*` — повні SND-лістинги та дифи.
 - `%TEMP%\utpa_funcs.json` (87 МБ, кеш функцій `utpa2k.ko`, включає `HAL_MAD_SetAC3PInfo`), `%TEMP%\utpa_setshm_summary.json` (карта id→offset).
 - `C:\Users\k0994\.zcode\cli\rollout\model-io-sess_4bc96f32-2a6a-4ae4-94d1-4f3829797c7f.jsonl` — повний I/O обірваного turn (422 повідомлення в останньому запиті), лог помилок `C:\Users\k0994\.zcode\cli\log\zcode-2026-12-28.jsonl`.
 - Робочий стан Todo на момент обриву (з MSG 315): виконано — DEC-диференціал 3 збірок, повний лістинг SND, порівняння наш vs OnePlus (§16); in_progress — «GitHub+пам'ять: синхронізувати §16, SESSION_20261228, STATUS 02, інструменти, оновити memory-файли» (фактично синхронізацію з GitHub завершено о 00:46, оновлення пам'яті ZCode — частково); pending — трасування non-PCM, перевірка 20 «перекомпільованих» функцій, питання чи `0x4618E` є S/PDIF, DV статика `[CFD]`→`mik.ko`, донори OTA Tuvio/DEXP/Carrera, LUT `dolby.bin`, вимірювання панелі.
@@ -74,3 +74,11 @@
 ---
 
 *Складено 2026-12-28 за даними логів ZCode, git-історії та документів проєкту. Усі адреси й інтерпретації з розділу 2 — попередні, підлягають незалежній перевірці згідно з правилами проєкту.*
+
+---
+
+## 5. Виправлення після продовження аналізу (2026-12-28, див. `FINDING_dts_m6_npcm_host_20261228.md`)
+
+1. **case 9 ≠ id 9:** у `HAL_MAD_SetAC3PInfo` arg0=9 пише DEC **id 13** (`dec=uxtb(arg2)`); записувач **id 9 (`0xE70`)** — **case arg0=20**, а **id 7 (`0xE74`)** — **case arg0=6** (значення 0/1/2). Жоден внутрішній викличник `.ko` не передає arg0=20 ⇒ id 9 досяжний лише з userspace (UtopiaIoctl 141).
+2. **`0xB0000870`: SND ПИШЕ, а не читає:** `0x00D093/0x00D0A1` у SND — функція налаштування частоти S/PDIF, яка записує 16-бітний дільник у цей регістр; SND-читання `0x870` (`0xE1EC`, `0xE6A6`) — лише debug-друки. Отже «DEC повідомляє type 2 через 0xB0000870» не доведено; регістр спільний і може перезаписуватися.
+3. Назва повного SND-лістингу виправлена: `snd_ours34_full.txt`.
