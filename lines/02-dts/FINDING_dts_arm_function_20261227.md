@@ -281,3 +281,60 @@ mailbox, and why for DTS it skips the request-registration sites above.
   `0x187C0`: prints `0x14183F`, calls `0x1760D`; `0x1976A`: same pattern as `0x18800`.
   **Next:** callers of `0x18800` / `0x187C0` / `0x1976A` and the condition that keeps DTS out of
   them while AC-3 enters — that is the fork the whole line has been looking for.
+
+---
+
+## 11. CORRECTION of a three-month-old lead: the "wrong cpuDec change state cmd" error is a teardown race, not the block
+
+Re-read of our own capture `runs/R2_dbg20_dts.log` (2026-09-30) with the state machine now decoded:
+
+```
+394812  playCmd 0x84 -> 0xc4 ; dec pause            (end of file / Player.Stop)
+394814  change state (reqState:3, runState:3)        pause
+394815  playCmd 0xc4 -> 0x0 ; dec stop
+394819  change state (reqState:2, runState:2)        state 2 = ready/idle (NOT "play")
+394847  playCmd 0x0 -> 0x84 ; dec play ; Re-init ; cpuDec_dtsX_hook/init ok ; 48 kHz
+394907  playCmd 0x84 -> 0x0 ; dec stop ; "pcm output stop !!"          (60 ms later)
+394943  change state (reqState:2, runState:1)        DSP moved to 1 on its own
+394943  Err!! receive wrong cpuDec change state cmd (val=2)           host's late "state 2"
+[395391] houseKeeping: dec stop & CLEAR meta Data
+```
+Before that, lines 150–162 show **DTS decoding normally** (`type<97> cmd<4> play=1 … state=3,0(9)`,
+`frmCnt` 0x0256→0x028D, ES/PCM counters running). Across the whole capture: 29 accepted state
+changes, exactly **one** rejection, and it is in the stop/teardown sequence. AC-3: 19 accepted, 0
+rejected — but AC-3's capture does not contain the same pause→stop→play→stop sequence.
+So the rejection (dispatcher `0x15C51`, `comm+0x10 == 0`) is the host asking for "ready" after the
+DSP has already torn the decoder down. `FINDING_dts_cpudec_state_cmd_20261001.md` called this
+validator "the best patch candidate in the project" and read `val` as the discriminator — both
+are withdrawn: it is not where DTS output is lost.
+
+## 12. What the `0x4618E` gate really is, and the honest state of the line
+
+Re-reading `0x4618E` with the today's structures: it zero-fills two output regions of
+`[S+0x38]*4` words at `[S+0xF8]` / `[S+0xFC]`, copies `[S+0x30]` words with a fixed-point gain
+(`shift 0x12` = unity, or `[S+0x1C]` when `[S+0x30]==1`), and — when `[S+0x30]==0` and
+`halfword[S+0x16C]==0` — writes the markers `0x7FFE`, `0x8001` into both rings. Those are the
+DTS core-frame sync words. I.e. this is the **non-PCM (raw DTS) output writer for the two output
+rings**, and it needs `S+0x28 == 1 && S+0x2C == 1`, which needs `desc[0x10] == 1` (§6–§8), which
+**no instruction in this firmware and no host parameter ever sets**.
+
+Why the earlier one-instruction patches were null (P-A at `0x45FF5`, H1 `0x461A8`, H3' `0x4625C`):
+the body needs the reader descriptor copied on path B (`S+0x00..0x24 := *desc[0x38]`, then
+`[S+0x30]`, `[S+0x34]`, `[S+0x38]` filled). Forcing only the flags leaves `[S+0x38] == 0` (nothing
+to copy) and `desc[0x38] == 0` (no reader state) — which is exactly "bursts with wrong cadence /
+AVR does not lock" that P-A produced on 09-13.
+
+**Model of the block (consistent with every observation so far, still a model):** the DTS raw-out
+path is compiled in, but its enable (`desc[0x10]`) and its reader descriptor (`desc[0x38]`) have
+no producer in this build. Decode works, PCM out works, raw-out never arms.
+
+### What would settle it
+1. Static: find any writer of `desc[0x38]` (`task+0x7FC`) with the task base — the scan in §8
+   covered displacement/computed forms only for `0x7D4`; `0x7FC` had many hits under *other*
+   bases that were not resolved.
+2. Static: in a DTS-enabled build of the same MS12 family (Xiaomi m7632 / OnePlus dumps,
+   `andreock/mi_tv_a2_tarzan`) check whether `aucode_adec_r2_MS12V22.bin` contains a store to
+   `task+0x7D4`/`+0x7FC` at the corresponding site — a real differential at the decoder level,
+   not the host level that TCL comparisons exhausted.
+3. Runtime (read-only, device free): none of the DSP-private fields is reachable from Android;
+   no safe runtime probe exists for this question.
