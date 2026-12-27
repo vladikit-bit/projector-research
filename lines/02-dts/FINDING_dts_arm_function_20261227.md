@@ -412,3 +412,89 @@ different build per vendor**. The S/PDIF non-PCM packer (`SDO_SpdifPacker`) live
 (named 2026-09-07). Next: disassemble the OnePlus SND image with the existing AEON tooling
 (`SND32_DumpAll` → reachability filter) and compare the non-PCM / `SDO_SpdifPacker` path with
 `aeon_validate/snd_work/snd33_realcode.txt`.
+
+## 16. 2026-12-28 — §15 is corrected: the SND builds are the same code, and the old SND listing was 81 % empty
+
+### 16.1 Tooling defect (affects every earlier SND-side conclusion)
+
+`aeon_validate/snd_work/snd32_clean.txt` (293 718 instructions) was produced by `SND32_DumpAll`,
+which only **reads instructions that already exist** — and on a raw binary with no entry points the
+Ghidra analyzer reaches about one fifth of the code. Measured on the code region `0xB03C..0x126000`:
+**403 550 of 497 988 bytes (81.0 %) had no instruction at all**. The old reachability-filtered
+`snd33_realcode.txt` (253 507 addresses) therefore rested on a fragment — and 3 869 of its
+addresses are *mis-aligned artefacts* (instructions the analyzer created at wrong boundaries).
+
+Example: the real instruction `bg.addi r3,r3,0x6ea0` (the reference to
+`[SPDIF] spdif ISR: fs:%d(%d), nonpcm_sel:%d, state:%d, owner:%d`) sits at file offset `0x00E34F`
+and had **no listing line**. The whole S/PDIF block was missing from every SND analysis so far.
+
+Working recipe (new, reproducible — `tools/aeon/gh_snd_fresh.bat`):
+
+1. import **with `-noanalysis`** into a **new** project folder/name and run the self-disassembling
+   sweep `SND33_DumpAll.java` (it calls `disassemble()` itself). A program that was analysed
+   before is *not* usable: its stale mis-aligned instructions block the correct decode and leave
+   ~140 short holes (446 bytes) in the code region.
+2. Java scripts load only from `C:\Users\k0994\ghidra_scripts\` on this machine (`-scriptPath`
+   fails with "Failed to get OSGi bundle").
+3. Extract with `tools/aeon/extract_log.py`, filter with `tools/aeon/aeon_reach_diff.py reach`.
+   Seeds = direct `jal` targets ∪ instruction after a return ∪ stack-frame prologue
+   (`bn.addi r1,r1,-N` / `bt.addi r1,-N`) — ISRs are never a `jal` target.
+   `bt.trap 0xN` (`80xx`) is a 16-bit register **push**, not a trap.
+
+Result (`aeon_validate/snd_op_work/`):
+
+| file | instructions | notes |
+|---|---|---|
+| `snd_ours34_full.txt` | 590 077 | code-region holes: 1 byte |
+| `snd_op34_full.txt` (OnePlus) | 590 191 | code-region holes: 5 bytes |
+| `ours_realcode.txt` | **486 796** | superset of the old 253 507: 249 638 shared, **237 158 new**, 3 869 old-only artefacts |
+| `snd_op_realcode.txt` | 484 918 | |
+
+### 16.2 The two SND images are the same source at adjacent revisions
+
+- Strings (≥ 6 chars): ours 2 967 unique, OnePlus 2 945; **2 902 common**. Only-ours (65) is
+  almost entirely the `cpu_sound` CLI and `show_mips`; only-OnePlus (43) the
+  `dmx_input_is_from_mchBuf` debug plus renamed `L0_dirty_sndProc_in_spkDmx` buffers. **Every
+  DTS / S/PDIF string exists in both** (669 DTS-ish hits in each SND, 17 in each DEC).
+- The 91 %-different bytes of §15 are an **address shift**, exactly as with the DEC images: the
+  same strings move by +0x260…+0x27E, code by a piecewise-constant shift.
+- Normalized instruction diff (`aeon_reach_diff.py diff`: branch targets relativised, call targets
+  and address-building immediates masked, load/store displacements counted separately):
+  **436 387 of 486 796 instructions aligned** (89.6 %); 3 021 aligned pairs differ in a data
+  displacement (struct layout moved), 29 015 in address constants only; 1 982 hunks with an
+  opcode/register/size change (50 409 instructions), concentrated where the `cpu_sound` module and
+  re-compiled functions live. The reviewed "structural" differences inside shared functions are
+  **register-allocation differences** (`r12↔r11`, `r14↔r15`, `bn.sfnei+bn.bf` vs `bg.bnei`) with
+  identical constants — a different compiler pass over the same source, not different logic.
+
+### 16.3 The S/PDIF output path is identical in both builds
+
+- MMIO page `0xB000`: the audio-out register block **`0xB0000800…0xB0000878` uses the same 25
+  registers in both builds**. Page-level differences are outside it (ours also `0xB0000C00`,
+  `0xB0000C08`; OnePlus also `0xB0000C2C`).
+- S/PDIF ring: ours `0xD72000..0xDD8000` (span `0x66000`), OnePlus `0xADC000..0xB42000` (same
+  span). All **14** code sites that build base or limit pair one-to-one and have **zero**
+  structural differences. HDMI buffer likewise `[0xDD8000,0xF7C000,0xFA4000]` vs
+  `[0xB42000,0xCE6000,0xFA4000]` — same sizes, different placement.
+- 103 code sites build a `0xB00008xx` address: 83 have an instruction-identical neighbourhood
+  (the S/PDIF ISR / debug functions at `0xE2D6…0xE5xx`, the ring driver `0xC49D…0xD050`, the
+  `0x804/808/824/828` function at `0xF4xx`); the other 20 sit in functions that were re-compiled
+  (two reviewed by hand as pure register renaming — boot/init `0xB2D3…0xB5B2` and `0x176EE`;
+  eighteen not individually proven equivalent). Of the 20, six touch S/PDIF registers
+  (`0x814`/`0x848`/`0x858`: `0xB348, 0xB3C1, 0xBF7D, 0xC4A1, 0x169D9, 0x1873A`), the rest HDMI.
+
+Facts read from the complete listing (ours): `0xC49D` = S/PDIF ring check/reset
+(`[0xB000814]` write ptr, `[0xB00080C]` read ptr, `[0xB000854] & 0xA` must be set, reset writes
+`0xD72000` into the software pointers); `0xB000814` low nibble = fs index into the table at
+`0x127B80` (15 rates, entries = fs×2 bytes/s), bits 4–15 = PCM fs index, then `nonpcm_sel`,
+`state`, `owner`; `0xB000840…0xB000858` = S/PDIF registers, `0xB00085C…` = HDMI.
+
+### Consequence
+
+A OnePlus SND image is **not a donor for DTS over S/PDIF**: its S/PDIF driver, ring, ISR and
+register set are the same code as ours, and its memory layout differs (ring, buffers, struct
+offsets +0xC), so it could not be transplanted either. What the complete listing changes is the
+*analysis* side: the SND non-PCM path can now be traced for real — the next step on this line.
+
+Scope: two SND images compared as code + strings; runtime data (OTP/licence, host parameters)
+is not covered by this comparison.
