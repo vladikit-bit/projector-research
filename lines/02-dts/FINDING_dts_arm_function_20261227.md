@@ -393,3 +393,22 @@ vendor's decoder**. Two readings remain:
   the S/PDIF non-PCM writer lives elsewhere — the SND-side `SDO_SpdifPacker` already named on
   09-07 is the natural next candidate.
 What is **not** supported any more: "our build simply lacks the producer that other builds have".
+
+## 15. The SND processor is where the builds actually differ
+
+OnePlus `vendor/lib/utopia/audio_bin/aucode_asnd_r2_MS12V22.bin` (1 839 592 B; ours
+`DEVICE_aucode_asnd_r2_MS12V22.bin` 1 839 920 B, Δ 328 B):
+
+- 1 676 480 differing bytes in the common prefix (**91.1 %**); 65 clusters; the first kilobytes
+  differ in single bytes at a 0x100-periodic pattern (load-base / padding style differences).
+- Blocks are **shifted**: our `0x60000` block is at `0x6036F` in OnePlus (+0x36F), our `0x100000`
+  block at `0x100461` (+0x461) — a different build, not relocated-identical code.
+- Symbol-ish strings present in both but moved: `SDO_SpdifPacker*` ours `0x183402…0x183763` →
+  OnePlus `0x183326…0x183687` (−0xDC); `nonpcm` `0x126EBE/0x126EFD` → `0x127123/0x127162`;
+  `DTS`/`dts` strings around `0x1041CA, 0x1062B3, 0x12ADF7…` → `0x10462B, 0x106714, 0x12B047…`.
+
+So, at DSP level, the DEC code is common across vendors while the **SND firmware is a genuinely
+different build per vendor**. The S/PDIF non-PCM packer (`SDO_SpdifPacker`) lives on the SND side
+(named 2026-09-07). Next: disassemble the OnePlus SND image with the existing AEON tooling
+(`SND32_DumpAll` → reachability filter) and compare the non-PCM / `SDO_SpdifPacker` path with
+`aeon_validate/snd_work/snd33_realcode.txt`.
