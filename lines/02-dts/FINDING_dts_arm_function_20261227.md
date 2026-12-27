@@ -221,3 +221,43 @@ command ("CommInfo") handler that I have not located. The two things to look at 
 ARM side: `HAL_DEC_R2_SetCommInfo` (reached from `Set_SHM_PARAM` id 29 and `HAL_MAD_SetCommInfo`)
 and any routine that copies a parameter block into DEC private memory
 (`HAL_AUDIO_SetDecodeSystem`, `HAL_AUDIO_WriteStopDecTable`, `HAL_MAD_SetDTSCommonCtrl`).
+
+---
+
+## 9. The runtime refusal explained in code — "wrong cpuDec change state cmd" (param 0x2000)
+
+The string `0x1412C2` is printed from **one** place: `0x15F37` in the DEC command dispatcher
+(`dec_full.bin`). The handler for the state-change command:
+
+```
+015cee  r11 = 0xE0000 + 0x1BC8 + 0x78*dec_id          ; comm struct, stride 0x78 (dec_id 0..)
+015cf6  r6  = [cmd+0x38]                              ; decInCpudec
+015cff  if (r6 != 0) goto 0x15EFC                     ; decInCpudec present → check request
+015d03  if (r10 != 0) goto 0x15F21  (ERROR)           ; else: state≠0 requested with no decoder
+015efc  r24 = [comm+0x10]                             ; "request pending" flag
+015eff  if (r24 != 0) goto 0x15D07 (ACCEPT)
+015f03  if (r10 == 0) goto 0x15D07 (ACCEPT)           ; state 0 (stop) always allowed
+015f07  goto 0x15F21 (ERROR)                          ; print (…, param=0x2000, val=r10)
+015d25  ACCEPT: [comm+0x10] := 0 ; memset(comm+0x10, 4, 4) ; … continue
+```
+Our recorded runtime line (`MUSE_TASK_r2_state_cmd_reject_20260930`): `type=97, decInCpudec=1,
+runState_req=0, dec_id=0, param=2000, val=2`. decInCpudec=1 passes the first test; **val=2 ≠ 0 with
+`[comm+0x10] == 0`** is exactly the error branch. `runState_req=0` is `[comm+0x0C]` (requested
+state), i.e. **no state request was pending when the "go to state 2" command arrived.**
+
+The comm struct is **DSP-internal** (no ARM code touches SHM offsets 0x11D8…0x1250; no
+`Set_SHM_PARAM` handler writes them). Its pending-request fields are written by the cpuDec module
+in six places, always as a pair `comm+0x0C := state ; comm+0x10 := 1` then flush:
+
+| site | state written to `+0x0C` | guard |
+|---|---|---|
+| `0x11E6F/79` | 6 | `[cmd+0x38]==0`, `[r11]==2`, `[r11+0xC]==0` → memset 0x1808 first |
+| `0x1814A/4F` | `[r10+0xC]` (from the stream struct) | unconditional in its branch; also `+0x08`, `+0x00 := r16` |
+| `0x18764/67` | 5 | — |
+| `0x1878E/96` | 5 | — |
+| `0x18837/41` | 2 | `[dec+0x00] != 2`, `[comm+0x10]==0` |
+| `0x197A3/AD` | 2 | same pattern |
+
+So for DTS the cpuDec issued the state-2 command **without** having gone through `0x18841` /
+`0x197AD` / `0x1814F` first. The question narrows to: which path sends (0x2000, val=2) to the DEC
+mailbox, and why for DTS it skips the request-registration sites above.
